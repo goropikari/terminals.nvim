@@ -106,6 +106,10 @@ local function attach_mouse_mappings(bufnr)
   vim.keymap.set({ 'n', 't' }, '<ScrollWheelDown>', function()
     return require('terminals.terminal').handle_scroll_wheel('down')
   end, wheel_opts)
+
+  vim.keymap.set('n', 'gf', function()
+    require('terminals.terminal').open_file_under_cursor()
+  end, { buffer = bufnr, desc = 'Open file under cursor' })
 end
 
 ---@param winid integer
@@ -216,6 +220,59 @@ function M.handle_scroll_wheel(direction)
 
   wheel_passthrough = true
   return key
+end
+
+---@return boolean
+function M.open_file_under_cursor()
+  local tabpage = state.current_tabpage()
+  local terminal = state.find_terminal_by_bufnr(vim.api.nvim_get_current_buf(), tabpage)
+  if not terminal then
+    return false
+  end
+
+  local filename = vim.fn.expand('<cfile>')
+  if filename == '' then
+    return false
+  end
+
+  if vim.fn.isabsolutepath(filename) == 0 then
+    filename = vim.fs.joinpath(terminal.cwd, filename)
+  end
+  if vim.fn.filereadable(filename) ~= 1 then
+    return false
+  end
+
+  local current_win = vim.api.nvim_get_current_win()
+  local target_win = nil
+  local previous_win = vim.fn.win_getid(vim.fn.winnr('#'))
+  if
+    previous_win ~= current_win
+    and vim.api.nvim_win_is_valid(previous_win)
+    and vim.api.nvim_win_get_tabpage(previous_win) == tabpage
+    and not state.is_terminal_window(previous_win, tabpage)
+  then
+    target_win = previous_win
+  end
+
+  if not target_win then
+    for _, winid in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
+      if winid ~= current_win and not state.is_terminal_window(winid, tabpage) then
+        target_win = winid
+        break
+      end
+    end
+  end
+
+  if not target_win then
+    vim.api.nvim_win_call(current_win, function()
+      vim.cmd('belowright new')
+    end)
+    target_win = vim.api.nvim_get_current_win()
+  end
+
+  vim.api.nvim_set_current_win(target_win)
+  vim.cmd('edit ' .. vim.fn.fnameescape(filename))
+  return true
 end
 
 ---@param id integer

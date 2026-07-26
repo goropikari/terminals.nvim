@@ -348,6 +348,26 @@ describe('terminals.nvim', function()
     assert.is_true(vim.wo[state.terminal_window()].winfixbuf)
   end)
 
+  it('opens a file under the cursor from a terminal in a regular window', function()
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+    local cwd = vim.fn.tempname()
+    local filename = 'under_cursor.txt'
+    local path = cwd .. '/' .. filename
+    vim.fn.mkdir(cwd, 'p')
+    vim.fn.writefile({ 'opened' }, path)
+
+    local current = terminal.create({ cwd = cwd, cmd = 'printf "' .. filename .. '\\n"', title = 'one' })
+    wait_for(function()
+      return terminal_lines(current.bufnr)[1] == filename
+    end)
+    vim.api.nvim_win_set_cursor(state.terminal_window(), { 1, 0 })
+
+    assert.is_true(terminal.open_file_under_cursor())
+    assert.are.same(vim.fn.fnamemodify(path, ':p'), vim.fn.expand('%:p'))
+    assert.are.same(current.bufnr, vim.api.nvim_win_get_buf(state.terminal_window()))
+  end)
+
   it('keeps regular buffers out of the dedicated terminal window', function()
     local terminal = require('terminals.terminal')
     local state = require('terminals.state')

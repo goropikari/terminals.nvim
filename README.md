@@ -24,6 +24,9 @@ It renders a terminal tab strip in managed terminal window `winbar`s, supports m
 - Configurable split position or floating window
 - Command API and Lua API
 
+For the module boundaries, state model, lifecycle, and extension guidelines, see
+[`docs/architecture.md`](docs/architecture.md).
+
 ## Requirements
 
 - Neovim 0.11+
@@ -218,6 +221,7 @@ Inside the terminal `winbar`:
 - `TerminalToggle` hides and shows the managed terminal windows without killing terminal jobs
 - Manual window resizing is preserved across `TerminalToggle`
 - Managed terminal windows use `winfixbuf`, so regular buffers are rejected there
+- In terminal buffers, normal-mode `gf` opens the file under the cursor in a regular window
 - In terminal windows, `:split` and `:vsplit` also create managed terminal splits
 - In terminal windows, `:q` and `:quit` close only the current managed terminal window
 - `TerminalClose` switches to the next available terminal when possible
