@@ -671,6 +671,24 @@ describe('terminals.nvim', function()
     assert.are.same(state.active().bufnr, vim.api.nvim_win_get_buf(current_winid))
   end)
 
+  it('keeps the managed window when an exited terminal receives Enter', function()
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+
+    local previous = terminal.create({ cmd = 'printf "done\\n"', title = 'solo' })
+    wait_for(function()
+      return previous.alive == false
+    end)
+
+    local winid = state.terminal_window()
+    vim.api.nvim_exec_autocmds('BufUnload', { buffer = previous.bufnr })
+    vim.wait(100)
+
+    assert.is_true(vim.api.nvim_win_is_valid(winid))
+    assert.are.same(winid, state.terminal_window())
+    assert.are.same(previous.id, state.active().id)
+  end)
+
   it('switches to a sibling terminal when deleting the shown exited terminal buffer', function()
     local terminal = require('terminals.terminal')
     local state = require('terminals.state')

@@ -79,6 +79,7 @@ function M.setup(setup_highlights)
         end
 
         if args.event == 'TermClose' and terminals.config.auto_close_on_exit then
+          terminal.alive = false
           vim.schedule(function()
             local existing = state.find_terminal(terminal.id, tabpage)
             if existing then
@@ -101,6 +102,14 @@ function M.setup(setup_highlights)
         if args.event == 'BufUnload' then
           local cwd = terminal.cwd
           vim.schedule(function()
+            -- A finished terminal remains useful as scrollback.  In
+            -- particular, pressing <CR> after the job has exited can emit
+            -- BufUnload while the buffer is still valid; that is not a close
+            -- request.  A real buffer deletion is handled after the unload.
+            if terminal.alive == false and vim.api.nvim_buf_is_valid(args.buf) then
+              return
+            end
+
             local existing = state.find_terminal(terminal.id, tabpage)
             if not existing then
               return
