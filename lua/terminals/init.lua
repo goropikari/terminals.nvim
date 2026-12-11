@@ -72,8 +72,8 @@ function M.setup(opts)
 
   M.config = vim.tbl_deep_extend('force', M.config, opts or {})
   setup_highlights()
-  require('terminals.commands').setup(M.config.commands)
-  require('terminals.autocmds').setup(setup_highlights)
+  local group = require('terminals.autocmds').setup(setup_highlights)
+  require('terminals.commands').setup(M.config.commands, group)
   require('terminals.commands').setup_keymaps(M.config.keymaps)
 
   vim.cmd([[

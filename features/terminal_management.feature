@@ -1,12 +1,12 @@
 Feature: Terminal management
   The plugin should manage terminal buffers as tab-like entries inside a dedicated terminal window.
 
-  Scenario: Terminal groups are isolated per tabpage
+  Scenario: Terminal groups are isolated per project
     Given a dedicated terminal window exists in the first tabpage
     When I create one terminal in the first tabpage
-    And I open a second tabpage
+    And I open a second tabpage with a different project root
     And I create one terminal in the second tabpage
-    Then each tabpage should keep its own terminal group
+    Then each project should keep its own terminal group
 
   Scenario: Toggling the terminal window keeps the process alive
     Given a managed terminal is open

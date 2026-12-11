@@ -44,13 +44,43 @@ function M.handlers()
 end
 
 ---@param commands string[]
-function M.setup(commands)
+---@param group integer
+function M.setup(commands, group)
   if not commands or type(commands) ~= 'table' or #commands == 0 then
     return
   end
 
+  local command_line_range
+  if vim.tbl_contains(commands, 'TerminalSendSelection') then
+    vim.api.nvim_create_autocmd('CmdlineLeave', {
+      group = group,
+      pattern = ':',
+      callback = function()
+        command_line_range = nil
+        if vim.v.event.abort then
+          return
+        end
+        local line = vim.fn.getcmdline()
+        if not line:find('TerminalSend', 1, true) then
+          return
+        end
+        local ok, parsed = pcall(vim.api.nvim_parse_cmd, line, {})
+        if not ok or parsed.cmd ~= 'TerminalSendSelection' then
+          return
+        end
+
+        -- User command callbacks receive resolved line numbers, with no mark syntax.
+        command_line_range = line:match("'<%s*[,;]%s*'>%s*TerminalSend%w*%s*$") and 'visual' or 'lines'
+        vim.schedule(function()
+          command_line_range = nil
+        end)
+      end,
+    })
+  end
+
   local h = M.handlers()
   local terminal = require('terminals.terminal')
+  local positions = { 'bottom', 'top', 'left', 'right', 'float' }
   local command_definitions = {
     TerminalNew = {
       callback = function(opts)
@@ -86,6 +116,9 @@ function M.setup(commands)
     },
     TerminalSetPosition = {
       callback = function(opts)
+        if not vim.tbl_contains(positions, opts.args) then
+          error('Invalid terminal position: ' .. opts.args)
+        end
         require('terminals').set_tab_policy({
           terminal_position = opts.args,
         })
@@ -93,7 +126,7 @@ function M.setup(commands)
       opts = {
         nargs = 1,
         complete = function()
-          return { 'bottom', 'top', 'left', 'right', 'float' }
+          return positions
         end,
       },
     },
@@ -130,19 +163,25 @@ function M.setup(commands)
     },
     TerminalSendSelection = {
       callback = function(opts)
-        local start_pos = vim.fn.getpos("'<")
-        local end_pos = vim.fn.getpos("'>")
-        local start_row = start_pos[2]
-        local end_row = end_pos[2]
-
-        if start_row > 0 and end_row > 0 and start_row == opts.line1 and end_row == opts.line2 then
+        local range = command_line_range
+        command_line_range = nil
+        if opts.args ~= '' and opts.args ~= 'lines' then
+          error('Expected the lines argument or TerminalSendSelection!')
+        end
+        if opts.bang or (opts.args == '' and range == 'visual') then
           terminal.send_visual_selection()
           return
         end
-
+        if opts.args == '' and not range and opts.range == 2 then
+          local first = vim.fn.getpos("'<")[2]
+          local last = vim.fn.getpos("'>")[2]
+          if opts.line1 == first and opts.line2 == last then
+            error('Range matches Visual marks. Use TerminalSendSelection! for the selection or TerminalSendSelection lines for whole lines.')
+          end
+        end
         terminal.send_range(opts.line1, opts.line2)
       end,
-      opts = { range = true },
+      opts = { range = true, bang = true, nargs = '?' },
     },
   }
 

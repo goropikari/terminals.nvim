@@ -16,38 +16,17 @@ local DROP_MARKER = '%#TerminalsWinbarFill# %#TerminalsWinbarDrag#▏%#Terminals
 ---@param title string
 ---@return string
 local function sanitize_label_text(title)
-  title = title:gsub('%%', '%%%%')
   title = title:gsub('[%c]', ' ')
   return vim.trim(title)
 end
 
----@param terminal TerminalsTerminal
+---@param text string
 ---@param active boolean
 ---@param highlight string?
 ---@return string
-local function render_label(terminal, active, highlight)
+local function render_label(text, active, highlight)
   local hl = active and '%#TerminalsWinbarActive#' or '%#TerminalsWinbarInactive#'
-  if highlight then
-    hl = highlight
-  end
-  return string.format('%s %s ', hl, sanitize_label_text(terminal.title))
-end
-
----@return string
-local function render_drop_marker()
-  return DROP_MARKER
-end
-
----@param tabpage integer
----@return TerminalsTerminal[]
-local function tabs_for_current_tabpage(tabpage)
-  return state.list(tabpage)
-end
-
----@param content string
----@return integer
-local function display_width(content)
-  return vim.fn.strdisplaywidth(content:gsub('%%#.-#', ''))
+  return (highlight or hl) .. text:gsub('%%', '%%%%')
 end
 
 ---@param drag TerminalsDragState?
@@ -87,20 +66,20 @@ local function build_tabs(winid, tabpage)
   local col = 1
   local drag = state.drag(tabpage)
   local active = state.window_terminal(winid, tabpage)
-  local terminals = tabs_for_current_tabpage(tabpage)
+  local terminals = state.list(tabpage)
 
   for index, terminal in ipairs(terminals) do
     local is_active = active and active.id == terminal.id
     if drag and drag.active and drag.target_index == index then
-      local marker = render_drop_marker()
-      chunks[#chunks + 1] = marker
-      col = col + display_width(marker)
+      chunks[#chunks + 1] = DROP_MARKER
+      col = col + 3
     end
 
     local hl = drag_highlight(drag, terminal.id, index)
-    local label = render_label(terminal, is_active, hl)
+    local text = ' ' .. sanitize_label_text(terminal.title) .. ' '
+    local label = render_label(text, is_active, hl)
     chunks[#chunks + 1] = string.format('%%%d@v:lua.TerminalsWinbarClick@%s%%X', terminal.id, label)
-    local width = display_width(label)
+    local width = vim.fn.strdisplaywidth(text)
     entries[#entries + 1] = {
       id = terminal.id,
       index = index,
@@ -111,41 +90,31 @@ local function build_tabs(winid, tabpage)
   end
 
   if drag and drag.active and drag.target_index == (#terminals + 1) then
-    local marker = render_drop_marker()
-    chunks[#chunks + 1] = marker
-    col = col + display_width(marker)
+    chunks[#chunks + 1] = DROP_MARKER
+    col = col + 3
   end
 
+  -- Neovim removes cells from the left when the tabs and the add button overflow.
+  local clipped = math.max(0, col - 1 + 3 - vim.api.nvim_win_get_width(winid))
+  for _, entry in ipairs(entries) do
+    entry.start_col = entry.start_col - clipped
+    entry.end_col = entry.end_col - clipped
+  end
   return chunks, entries
-end
-
----@return TerminalsWinbarLayoutEntry[]
-local function current_layout()
-  local winid = render_winid()
-  local tabpage = vim.api.nvim_win_get_tabpage(winid)
-  local _, entries = build_tabs(winid, tabpage)
-  M.layouts[winid] = entries
-  return entries
-end
-
----@return string
-local function render_tabs()
-  local winid = render_winid()
-  local tabpage = vim.api.nvim_win_get_tabpage(winid)
-  local chunks = build_tabs(winid, tabpage)
-  return table.concat(chunks, '')
 end
 
 ---@return string
 function M.render()
-  current_layout()
-  local tabpage = vim.api.nvim_win_get_tabpage(render_winid())
-  if #tabs_for_current_tabpage(tabpage) == 0 then
+  local winid = render_winid()
+  local tabpage = vim.api.nvim_win_get_tabpage(winid)
+  local chunks, entries = build_tabs(winid, tabpage)
+  M.layouts[winid] = entries
+  if #entries == 0 then
     return ''
   end
   return table.concat({
     '%#TerminalsWinbarFill#',
-    render_tabs(),
+    table.concat(chunks, ''),
     '%#TerminalsWinbarFill#',
     '%=',
     add_button(),
@@ -194,8 +163,7 @@ function M.refresh_window(winid)
   end
 
   local tabpage = vim.api.nvim_win_get_tabpage(winid)
-  local tab = state.get_tab(tabpage)
-  if not state.is_terminal_window(winid, tabpage) or #tab.terminals == 0 then
+  if not state.is_terminal_window(winid, tabpage) or #state.list(tabpage) == 0 then
     vim.wo[winid].winbar = ''
     return
   end

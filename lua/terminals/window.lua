@@ -174,7 +174,7 @@ local function create_float_window(tabpage)
   local placeholder = vim.api.nvim_create_buf(false, true)
   vim.bo[placeholder].bufhidden = 'wipe'
 
-  return vim.api.nvim_open_win(placeholder, cfg.focus_terminal_on_open, {
+  return vim.api.nvim_open_win(placeholder, false, {
     relative = 'editor',
     row = row,
     col = col,
@@ -186,35 +186,28 @@ local function create_float_window(tabpage)
 end
 
 ---@param tabpage? integer
----@return integer?
-function M.ensure(tabpage)
+---@param focus? boolean
+---@return integer
+function M.ensure(tabpage, focus)
   tabpage = tabpage or state.current_tabpage()
   local winid = M.terminal_window(tabpage)
   if winid then
     return winid
   end
 
-  local original_tab = state.current_tabpage()
-  local original_win = M.current()
-  if original_tab ~= tabpage then
-    vim.api.nvim_set_current_tabpage(tabpage)
+  local function create_window()
+    if config(tabpage).terminal_position == 'float' then
+      return create_float_window(tabpage)
+    end
+    return create_split_window(tabpage)
   end
-
-  if config(tabpage).terminal_position == 'float' then
-    winid = create_float_window(tabpage)
+  if tabpage == state.current_tabpage() and focus ~= false and config(tabpage).focus_terminal_on_open then
+    winid = create_window()
   else
-    winid = create_split_window(tabpage)
+    winid = vim.api.nvim_win_call(vim.api.nvim_tabpage_get_win(tabpage), create_window)
   end
   state.set_terminal_window(winid, tabpage)
   M.set_locked(winid, true)
-
-  if config(tabpage).focus_terminal_on_open then
-    return winid
-  end
-
-  if vim.api.nvim_win_is_valid(original_win) and vim.api.nvim_win_get_tabpage(original_win) == original_tab then
-    vim.api.nvim_set_current_win(original_win)
-  end
   return winid
 end
 
@@ -240,10 +233,25 @@ function M.hide(tabpage, opts)
         vim.api.nvim_win_set_buf(winid, M.create_placeholder_buffer())
       end)
     end
-    ok = pcall(vim.api.nvim_win_close, winid, false) and ok
+    local closed = pcall(vim.api.nvim_win_close, winid, false)
+    if not closed then
+      M.set_locked(winid, false)
+    end
+    ok = closed and ok
   end
   require('terminals.ui.winbar').refresh_all()
   return ok
+end
+
+---@param tabpage integer
+function M.reconcile_project(tabpage)
+  for _, winid in ipairs(state.terminal_windows(tabpage)) do
+    local bufnr = vim.api.nvim_win_get_buf(winid)
+    if not state.find_terminal_by_bufnr(bufnr, tabpage) and state.find_terminal_by_bufnr(bufnr) then
+      M.hide(tabpage)
+      return
+    end
+  end
 end
 
 ---@param winid? integer

@@ -1,4 +1,5 @@
 local state = require('terminals.state')
+local window = require('terminals.window')
 
 local M = {}
 
@@ -35,15 +36,22 @@ local function close_target_winid(bufnr, terminal, tabpage)
 end
 
 ---@param setup_highlights fun()
+---@return integer
 function M.setup(setup_highlights)
   local group = vim.api.nvim_create_augroup('TerminalsNvim', { clear = true })
 
   vim.api.nvim_create_autocmd({ 'TabEnter', 'WinEnter', 'BufEnter', 'DirChanged' }, {
     group = group,
-    callback = function()
-      local state = require('terminals.state')
+    callback = function(args)
       local terminal = require('terminals.terminal')
       local tabpage = state.current_tabpage()
+      if args.event == 'DirChanged' then
+        for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+          window.reconcile_project(tab)
+        end
+      elseif args.event == 'TabEnter' then
+        window.reconcile_project(tabpage)
+      end
       local winid = vim.api.nvim_get_current_win()
       local bufnr = vim.api.nvim_get_current_buf()
       local current = state.find_terminal_by_bufnr(bufnr, tabpage)
@@ -71,30 +79,54 @@ function M.setup(setup_highlights)
     callback = function(args)
       local terminals = require('terminals')
       local terminal_api = require('terminals.terminal')
-      local terminal, _, tabpage = state.find_terminal_by_bufnr(args.buf)
+      local terminal, _, tabpage, project = state.find_terminal_by_bufnr(args.buf)
       if terminal then
         if terminals._is_quitting then
-          state.remove_terminal(terminal.id, tabpage)
-          return
-        end
-
-        if args.event == 'TermClose' and terminals.config.auto_close_on_exit then
-          terminal.alive = false
-          vim.schedule(function()
-            local existing = state.find_terminal(terminal.id, tabpage)
-            if existing then
-              terminal_api.close(terminal.id, {
-                tabpage = tabpage,
-                winid = state.terminal_window(tabpage),
-              })
-            end
-          end)
+          state.remove_terminal(terminal.id, tabpage, project)
           return
         end
 
         if args.event == 'TermClose' then
           terminal.alive = false
-          require('terminals.ui.winbar').refresh_all()
+          local status = vim.v.event.status
+          local failed_replacement = terminal.replaced_at and (status == 126 or status == 127 or vim.uv.now() - terminal.replaced_at < 1000)
+          if terminals.config.auto_close_on_exit and not failed_replacement then
+            vim.schedule(function()
+              local existing, _, owner, owning_project = state.find_terminal_by_bufnr(args.buf)
+              if not existing then
+                return
+              end
+              if owner then
+                terminal_api.close(existing.id, { tabpage = owner, auto_exit = true })
+              else
+                state.remove_terminal(existing.id, nil, owning_project)
+                if vim.api.nvim_buf_is_valid(args.buf) then
+                  vim.api.nvim_buf_delete(args.buf, { force = true })
+                end
+              end
+            end)
+          else
+            vim.keymap.set({ 'n', 't' }, '<CR>', '<Ignore>', { buf = args.buf, silent = true })
+            vim.schedule(function()
+              if vim.api.nvim_get_current_buf() == args.buf then
+                vim.cmd.stopinsert()
+              end
+            end)
+            require('terminals.ui.winbar').refresh_all()
+          end
+          return
+        end
+
+        if not tabpage then
+          if args.event == 'BufDelete' then
+            state.remove_terminal(terminal.id, nil, project)
+          elseif args.event == 'BufUnload' then
+            vim.schedule(function()
+              if not vim.api.nvim_buf_is_valid(args.buf) then
+                state.remove_terminal(terminal.id, nil, project)
+              end
+            end)
+          end
           return
         end
 
@@ -102,10 +134,7 @@ function M.setup(setup_highlights)
         if args.event == 'BufUnload' then
           local cwd = terminal.cwd
           vim.schedule(function()
-            -- A finished terminal remains useful as scrollback.  In
-            -- particular, pressing <CR> after the job has exited can emit
-            -- BufUnload while the buffer is still valid; that is not a close
-            -- request.  A real buffer deletion is handled after the unload.
+            -- Keep finished terminal output while its buffer is still valid.
             if terminal.alive == false and vim.api.nvim_buf_is_valid(args.buf) then
               return
             end
@@ -188,7 +217,7 @@ function M.setup(setup_highlights)
     callback = setup_highlights,
   })
 
-  vim.api.nvim_create_autocmd({ 'QuitPre', 'VimLeavePre' }, {
+  vim.api.nvim_create_autocmd('VimLeavePre', {
     group = group,
     callback = function()
       local terminals = require('terminals')
@@ -199,6 +228,7 @@ function M.setup(setup_highlights)
       require('terminals.terminal').cleanup_for_quit()
     end,
   })
+  return group
 end
 
 return M

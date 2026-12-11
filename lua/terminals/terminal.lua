@@ -23,10 +23,13 @@ local window = require('terminals.window')
 ---@field cmd? string
 ---@field title? string
 ---@field winid? integer
+---@field focus? boolean
+---@field automatic_replacement? boolean
 
 ---@class TerminalsShowOpts
 ---@field tabpage? integer
 ---@field winid? integer
+---@field focus? boolean
 
 ---@class TerminalsSendOpts
 ---@field id? integer
@@ -144,59 +147,76 @@ function M.is_terminal_window(winid, tabpage)
   return window.is_terminal_window(winid, tabpage)
 end
 
+---@param terminal TerminalsTerminal
+---@param winid integer
+---@param opts TerminalsShowOpts
+local function focus_terminal(terminal, winid, opts)
+  local cfg = config(opts.tabpage)
+  if opts.focus ~= false and cfg.focus_terminal_on_open and vim.api.nvim_get_current_win() ~= winid then
+    vim.api.nvim_set_current_win(winid)
+  end
+  if opts.focus ~= false and cfg.start_in_insert and terminal.alive and vim.api.nvim_get_current_win() == winid then
+    vim.cmd('startinsert')
+  end
+end
+
 ---@param opts? TerminalsCreateOpts
 ---@return TerminalsTerminal
 function M.create(opts)
   opts = opts or {}
   local tabpage = opts.tabpage or state.current_tabpage()
   local cwd = opts.cwd or vim.uv.cwd()
-  local cmd = opts.cmd
-  local winid = opts.winid
-  if not (winid and vim.api.nvim_win_is_valid(winid)) then
-    winid = window.ensure(tabpage)
-  else
-    state.add_terminal_window(winid, tabpage)
+  if vim.fn.isdirectory(cwd) ~= 1 then
+    error('Invalid terminal cwd: ' .. cwd)
   end
 
-  local bufnr = window.unlocked(winid, function()
-    vim.api.nvim_set_current_win(winid)
-    vim.cmd('enew')
-    return vim.api.nvim_get_current_buf()
-  end)
-  vim.bo[bufnr].buflisted = false
+  local original_win = vim.api.nvim_get_current_win()
+  local cmd = opts.cmd
+  local winid = opts.winid
+  if not (winid and vim.api.nvim_win_is_valid(winid) and vim.api.nvim_win_get_tabpage(winid) == tabpage) then
+    winid = window.terminal_window(tabpage)
+  end
+  local created_window = winid == nil
+  winid = winid or window.ensure(tabpage, opts.focus)
+
+  local bufnr = vim.api.nvim_create_buf(false, false)
   vim.bo[bufnr].bufhidden = 'hide'
   vim.bo[bufnr].filetype = 'terminal'
-  attach_mouse_mappings(bufnr)
-
-  local terminal_id = state.next_id()
-  local job_id = vim.fn.jobstart(shell_for_command(cmd, tabpage), {
-    term = true,
-    cwd = cwd,
-  })
+  local width = vim.api.nvim_win_get_width(winid)
+  local height = vim.api.nvim_win_get_height(winid)
+  local ok, job_id = pcall(vim.api.nvim_buf_call, bufnr, function()
+    return vim.fn.jobstart(shell_for_command(cmd, tabpage), {
+      term = true,
+      cwd = cwd,
+      width = width,
+      height = height,
+    })
+  end)
+  if not ok or job_id <= 0 then
+    pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+    if created_window and vim.api.nvim_win_is_valid(winid) then
+      vim.api.nvim_win_close(winid, true)
+      if vim.api.nvim_win_is_valid(original_win) then
+        vim.api.nvim_set_current_win(original_win)
+      end
+    end
+    error(ok and 'Could not start terminal job' or job_id, 0)
+  end
 
   local terminal = {
-    id = terminal_id,
+    id = state.next_id(),
     bufnr = bufnr,
     job_id = job_id,
     title = opts.title or title.for_command(cmd, tabpage),
     cwd = cwd,
     alive = true,
+    replaced_at = opts.automatic_replacement and vim.uv.now() or nil,
   }
 
+  attach_mouse_mappings(bufnr)
   state.add_terminal(terminal, tabpage)
-  state.set_window_terminal(winid, terminal.id, tabpage)
-  window.unlocked(winid, function()
-    vim.api.nvim_win_set_buf(winid, bufnr)
-  end)
-  move_window_to_terminal_end(winid, bufnr)
-  window.set_locked(winid, true)
-  require('terminals.ui.winbar').refresh_all()
+  M.show(terminal.id, { tabpage = tabpage, winid = winid, focus = opts.focus })
   title.ensure_timer()
-
-  if config(tabpage).start_in_insert then
-    vim.cmd('startinsert')
-  end
-
   return terminal
 end
 
@@ -293,7 +313,7 @@ function M.show(id, opts)
     return nil
   end
 
-  local winid = opts.winid or window.ensure(tabpage)
+  local winid = opts.winid or window.ensure(tabpage, opts.focus)
   state.add_terminal_window(winid, tabpage)
   state.set_window_terminal(winid, terminal.id, tabpage)
   window.unlocked(winid, function()
@@ -301,14 +321,8 @@ function M.show(id, opts)
   end)
   move_window_to_terminal_end(winid, terminal.bufnr)
   window.set_locked(winid, true)
-  if config(tabpage).focus_terminal_on_open and vim.api.nvim_get_current_win() ~= winid then
-    vim.api.nvim_set_current_win(winid)
-  end
+  focus_terminal(terminal, winid, { tabpage = tabpage, focus = opts.focus })
   require('terminals.ui.winbar').refresh_all()
-
-  if config(tabpage).start_in_insert and vim.bo[terminal.bufnr].buftype == 'terminal' then
-    vim.cmd('startinsert')
-  end
 
   return terminal
 end
@@ -324,6 +338,7 @@ end
 ---@return boolean
 function M.toggle()
   local tabpage = state.current_tabpage()
+  window.reconcile_project(tabpage)
   if window.terminal_window(tabpage) then
     return M.hide(tabpage)
   end
@@ -411,7 +426,7 @@ end
 M.handle_term_request = title.handle_term_request
 
 ---@param id integer
----@param opts? { tabpage?: integer, winid?: integer }
+---@param opts? TerminalsShowOpts|{ tabpage?: integer, auto_exit?: boolean }
 ---@return boolean
 function M.close(id, opts)
   opts = opts or {}
@@ -421,36 +436,41 @@ function M.close(id, opts)
     return false
   end
 
-  local winid = opts.winid or window.terminal_window(tabpage)
-  local shown_window_ids = {}
-  for _, terminal_winid in ipairs(state.terminal_windows(tabpage)) do
-    local shown = state.window_terminal(terminal_winid, tabpage)
-    if shown and shown.id == id then
-      shown_window_ids[#shown_window_ids + 1] = terminal_winid
-    end
-  end
-  state.remove_terminal(id, tabpage)
-
-  local active = state.active(tabpage)
-  if is_quitting() then
-    active = nil
-  end
-
-  if active then
-    for _, terminal_winid in ipairs(shown_window_ids) do
-      if vim.api.nvim_win_is_valid(terminal_winid) then
-        M.show(active.id, { tabpage = tabpage, winid = terminal_winid })
+  local shown_windows = {}
+  local current_win = vim.api.nvim_get_current_win()
+  for _, owner in ipairs(vim.api.nvim_list_tabpages()) do
+    if state.find_terminal(id, owner) then
+      for _, winid in ipairs(state.terminal_windows(owner)) do
+        if vim.api.nvim_win_get_buf(winid) == terminal.bufnr then
+          shown_windows[#shown_windows + 1] = { winid = winid, tabpage = owner }
+        end
       end
     end
-  elseif (not is_quitting()) and winid and vim.api.nvim_win_is_valid(winid) then
-    active = M.create({
-      cwd = terminal.cwd,
-      tabpage = tabpage,
-      winid = winid,
+  end
+  if not is_quitting() and #state.list(tabpage) == 1 and #shown_windows > 0 then
+    local target = shown_windows[1]
+    for _, shown in ipairs(shown_windows) do
+      if shown.winid == (opts.winid or current_win) then
+        target = shown
+        break
+      end
+    end
+    M.create({
+      cwd = vim.fn.isdirectory(terminal.cwd) == 1 and terminal.cwd or state.get_tab_cwd(target.tabpage),
+      tabpage = target.tabpage,
+      winid = target.winid,
+      focus = opts.focus ~= false and target.winid == current_win,
+      automatic_replacement = opts.auto_exit,
     })
-    for _, terminal_winid in ipairs(shown_window_ids) do
-      if terminal_winid ~= winid and vim.api.nvim_win_is_valid(terminal_winid) then
-        M.show(active.id, { tabpage = tabpage, winid = terminal_winid })
+  end
+
+  state.remove_terminal(id, tabpage)
+  local active = state.active(tabpage)
+  if active and not is_quitting() then
+    for _, shown in ipairs(shown_windows) do
+      if vim.api.nvim_win_is_valid(shown.winid) and vim.api.nvim_win_get_buf(shown.winid) ~= active.bufnr then
+        shown.focus = opts.focus ~= false and shown.winid == current_win
+        M.show(active.id, shown)
       end
     end
   end
@@ -466,15 +486,9 @@ end
 
 function M.cleanup_for_quit()
   title.stop_timer()
-  for _, tabpage in ipairs(vim.api.nvim_list_tabpages()) do
-    local terminals = {}
-    for _, terminal in ipairs(state.list(tabpage)) do
-      terminals[#terminals + 1] = terminal
-    end
-    for _, terminal in ipairs(terminals) do
-      if terminal.job_id and terminal.job_id > 0 then
-        pcall(vim.fn.jobstop, terminal.job_id)
-      end
+  for _, terminal in ipairs(state.all_terminals()) do
+    if terminal.alive and terminal.job_id and terminal.job_id > 0 then
+      pcall(vim.fn.jobstop, terminal.job_id)
     end
   end
 end

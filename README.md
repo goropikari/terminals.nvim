@@ -16,6 +16,7 @@ It renders a terminal tab strip in managed terminal window `winbar`s, supports m
 - Middle click to close a terminal
 - Drag in the `winbar` to reorder terminals
 - Toggle managed terminal windows without killing running processes
+- When a tab changes project, hide its previous project’s terminals and keep their jobs available
 - Auto-close finished terminals
 - OSC 0 / OSC 2 title updates
 - Terminal picker via `vim.ui.select()` or optional Telescope
@@ -41,6 +42,24 @@ Using `lazy.nvim`:
   "goropikari/terminals.nvim",
   lazy = false,  -- Session persistence may not work properly with lazy loading
   opts = {
+    commands = {
+      "TerminalNew",
+      "TerminalOpen",
+      "TerminalToggle",
+      "TerminalClose",
+      "TerminalCloseWindow",
+      "TerminalSplit",
+      "TerminalVSplit",
+      "TerminalNext",
+      "TerminalPrev",
+      "TerminalMoveLeft",
+      "TerminalMoveRight",
+      "TerminalPicker",
+      "TerminalRename",
+      "TerminalSendLine",
+      "TerminalSendSelection",
+      "TerminalSetPosition",
+    },
     auto_close_on_exit = true,
     focus_terminal_on_open = true,
     keymaps = {
@@ -71,6 +90,7 @@ Using `lazy.nvim`:
 Available options:
 
 - `auto_close_on_exit`: close a managed terminal automatically after its job exits
+- `commands` lists the Ex commands to register. The default is empty. Add the command names you want to use.
 - `focus_terminal_on_open`: move focus to a managed terminal window when opening/showing a terminal
 - `keymaps`: default keymaps; unspecified entries keep their defaults
 - `osc_title`: update managed terminal titles from OSC 0 / OSC 2 sequences emitted by terminal programs
@@ -143,11 +163,11 @@ require("terminals").setup({
 
 ### Terminal Operations
 
-| Command                   | Lua                                                     |
-| ------------------------- | ------------------------------------------------------- |
-| `:TerminalRename {title}` | `require("terminals.terminal").rename(id, "title")`     |
-| `:TerminalSendLine`       | `require("terminals.terminal").send_current_line()`     |
-| `:TerminalSendSelection`  | `require("terminals.terminal").send_visual_selection()` |
+| Command                                    | Lua                                                     |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `:TerminalRename {title}`                  | `require("terminals.terminal").rename(id, "title")`     |
+| `:TerminalSendLine`                        | `require("terminals.terminal").send_current_line()`     |
+| `:[range]TerminalSendSelection[!] [lines]` | `require("terminals.terminal").send_visual_selection()` |
 
 ### Window Configuration
 
@@ -161,13 +181,17 @@ require("terminals").setup({
 require("terminals").setup(opts)
 ```
 
+`TerminalSendSelection` sends complete lines from a numeric Ex range. A typed `:'<,'>TerminalSendSelection` uses the Visual marks, including with modifiers such as `:silent`. Use `TerminalSendSelection!` for the current or most recent Visual selection, including characterwise or blockwise selections.
+
+In scripted calls, Neovim gives the command resolved line numbers. If they match both Visual marks, use `TerminalSendSelection!` for the selection or `TerminalSendSelection lines` for complete lines. The Lua APIs `send_visual_selection()` and `send_range(first, last)` also make the intent explicit.
+
 ## Keymap Examples
 
 Using commands:
 
 ```lua
 vim.keymap.set("n", "<leader>tl", "<cmd>TerminalSendLine<cr>", { desc = "Send line to terminal" })
-vim.keymap.set("x", "<leader>ts", ":'<,'>TerminalSendSelection<cr>", { desc = "Send selection to terminal" })
+vim.keymap.set("x", "<leader>ts", "<cmd>TerminalSendSelection!<cr>", { desc = "Send selection to terminal" })
 ```
 
 Using the Lua API:
@@ -225,7 +249,8 @@ Inside the terminal `winbar`:
 - In terminal windows, `:split` and `:vsplit` also create managed terminal splits
 - In terminal windows, `:q` and `:quit` close only the current managed terminal window
 - `TerminalClose` switches to the next available terminal when possible
-- Closing the last managed terminal creates a fresh terminal in the same managed window
+- Closing the last managed terminal creates a fresh terminal in any managed window that was showing it
+- With `auto_close_on_exit = false`, the terminal keeps its output after the shell exits. An automatic replacement that fails to start or exits within one second also remains visible so you can inspect the output. Use `:TerminalClose` to close it.
 - During `:qa` / `:qa!`, terminal jobs are stopped so Neovim can exit cleanly
 - `terminal_height` and `terminal_width` do nothing when `terminal_position = "float"`
 - `float.*` settings do nothing unless `terminal_position = "float"`

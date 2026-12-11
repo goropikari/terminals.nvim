@@ -28,32 +28,35 @@ The plugin keeps terminal windows separate from regular editing windows. This is
 
 ## Module responsibilities
 
-| Module                        | Responsibility                                                                                                                    |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `plugin/terminals.lua`        | Loads the plugin once during startup.                                                                                             |
-| `lua/terminals/init.lua`      | Public setup entry point, defaults, highlights, command-line abbreviations, and winbar callbacks.                                 |
-| `lua/terminals/commands.lua`  | Defines user commands and connects configurable keymaps to terminal operations.                                                   |
-| `lua/terminals/terminal.lua`  | Public terminal lifecycle API: create, show, hide, toggle, cycle, close, send, rename, and file opening from `gf`.                |
-| `lua/terminals/state.lua`     | Owns project-scoped terminal metadata, active terminal selection, managed-window mappings, tab policies, layouts, and drag state. |
-| `lua/terminals/window.lua`    | Creates split/float windows, applies window invariants, manages locking, and handles terminal-window registration.                |
-| `lua/terminals/autocmds.lua`  | Synchronizes state with Neovim events such as buffer/window changes, terminal exit, window close, and quit.                       |
-| `lua/terminals/ui/winbar.lua` | Renders the terminal tab strip and maps screen positions to terminal IDs.                                                         |
-| `lua/terminals/ui/drag.lua`   | Implements winbar drag state and the temporary drag ghost window.                                                                 |
-| `lua/terminals/title.lua`     | Derives initial titles and updates titles from OSC terminal requests.                                                             |
-| `lua/terminals/picker.lua`    | Provides terminal selection through `vim.ui.select`, Snacks, or Telescope.                                                        |
-| `lua/terminals/send.lua`      | Sends lines, ranges, and visual selections to terminal jobs.                                                                      |
+| Module                        | Responsibility                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `plugin/terminals.lua`        | Loads the plugin once during startup.                                                                                          |
+| `lua/terminals/init.lua`      | Public setup entry point, defaults, highlights, command-line abbreviations, and winbar callbacks.                              |
+| `lua/terminals/commands.lua`  | Defines user commands and connects configurable keymaps to terminal operations.                                                |
+| `lua/terminals/terminal.lua`  | Public terminal lifecycle API: create, show, hide, toggle, cycle, close, send, rename, and file opening from `gf`.             |
+| `lua/terminals/state.lua`     | Owns project-scoped terminal metadata and active selection, plus tab-local window mappings, policies, layouts, and drag state. |
+| `lua/terminals/window.lua`    | Creates split/float windows, applies window invariants, manages locking, and handles terminal-window registration.             |
+| `lua/terminals/autocmds.lua`  | Synchronizes state with Neovim events such as buffer/window changes, terminal exit, window close, and quit.                    |
+| `lua/terminals/ui/winbar.lua` | Renders the terminal tab strip and maps screen positions to terminal IDs.                                                      |
+| `lua/terminals/ui/drag.lua`   | Implements winbar drag state and the temporary drag ghost window.                                                              |
+| `lua/terminals/title.lua`     | Derives initial titles and updates titles from OSC terminal requests.                                                          |
+| `lua/terminals/picker.lua`    | Provides terminal selection through `vim.ui.select`, Snacks, or Telescope.                                                     |
+| `lua/terminals/send.lua`      | Sends lines, ranges, and visual selections to terminal jobs.                                                                   |
 
 ## State model
 
 State is stored in memory in `state.lua`. The lookup key is the normalized project root: a Git repository root when available, otherwise the current working directory. Therefore terminal groups are isolated by project rather than by buffer or Neovim process.
 
-Each project state contains:
+Projects own terminal inventories and active selections. Each tabpage owns its managed windows, display policy, layout, and drag state.
 
 ```mermaid
 classDiagram
     class ProjectState {
         terminals[]
         active_id
+    }
+
+    class TabState {
         policy
         primary_terminal_winid
         terminal_winids[]
@@ -78,7 +81,7 @@ classDiagram
     }
 
     ProjectState "1" *-- "0..*" Terminal : owns
-    ProjectState --> Window : maps terminal views
+    TabState --> Window : maps terminal views
     Window --> Terminal : displays
 ```
 
@@ -110,11 +113,10 @@ Splits created through `TerminalSplit` or `TerminalVSplit` are explicitly regist
 
 1. Resolves the project and terminal policy.
 2. Ensures a managed split or float exists through `window.ensure()`.
-3. Creates an unlisted terminal buffer.
-4. Attaches terminal-local mouse and normal-mode mappings.
-5. Starts the job with `vim.fn.termopen()` using the requested command or shell.
-6. Adds terminal metadata to `state.lua` and associates the window with the terminal.
-7. Locks the window and refreshes the winbar.
+3. Starts the requested command or shell in an unlisted buffer, using `vim.fn.jobstart()` with `term = true` and the managed window dimensions.
+4. Attaches terminal-local mouse and keyboard mappings.
+5. Adds terminal metadata to `state.lua` and associates the window with the terminal.
+6. Locks the window and refreshes the winbar.
 
 ### Show
 
@@ -144,8 +146,8 @@ sequenceDiagram
     User->>Terminal: create(opts)
     Terminal->>Window: ensure(tabpage)
     Window->>Nvim: create split or float
-    Terminal->>Nvim: create terminal buffer
-    Terminal->>Job: termopen(shell or cmd)
+    Terminal->>Nvim: create unlisted buffer
+    Terminal->>Job: jobstart(shell or cmd, {term = true})
     Terminal->>State: add terminal and window mapping
     Terminal->>Window: lock managed window
     Terminal-->>User: terminal metadata
@@ -170,7 +172,7 @@ sequenceDiagram
 | `TermRequest`                                    | Forward OSC title sequences to the title handler.                                           |
 | `WinClosed`                                      | Remove closed windows from managed-window state.                                            |
 | `WinResized`, `ColorScheme`                      | Refresh layout-dependent UI or highlights.                                                  |
-| `QuitPre`, `VimLeavePre`                         | Stop terminal jobs during shutdown.                                                         |
+| `VimLeavePre`                                    | Stop terminal jobs during shutdown.                                                         |
 
 Callbacks should remain safe to run after the originating buffer or window has become invalid. The existing code uses validity checks and scheduled callbacks for events whose ordering depends on Neovim cleanup.
 

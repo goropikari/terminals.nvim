@@ -18,10 +18,13 @@
 ---@field title string
 ---@field cwd string
 ---@field alive boolean
+---@field replaced_at? integer
 
----@class TerminalsTabState
+---@class TerminalsProjectState
 ---@field terminals TerminalsTerminal[]
 ---@field active_id? integer
+
+---@class TerminalsTabState
 ---@field drag? TerminalsDragState
 ---@field policy table
 ---@field primary_terminal_winid? integer
@@ -30,7 +33,8 @@
 ---@field window_layout? TerminalsWindowLayout
 
 ---@class TerminalsStateStore
----@field projects table<string, TerminalsTabState>
+---@field projects table<string, TerminalsProjectState>
+---@field tabs table<integer, TerminalsTabState>
 ---@field next_terminal_id integer
 
 local M = {}
@@ -38,6 +42,7 @@ local M = {}
 ---@type TerminalsStateStore
 local state = {
   projects = {},
+  tabs = {},
   next_terminal_id = 1,
 }
 
@@ -100,7 +105,11 @@ function M.get_tab_project(tabpage)
 end
 
 function M.prune()
-  -- No longer pruning based on tabpage validity as we are project-based
+  for tabpage in pairs(state.tabs) do
+    if not vim.api.nvim_tabpage_is_valid(tabpage) then
+      state.tabs[tabpage] = nil
+    end
+  end
 end
 
 ---@return integer
@@ -109,36 +118,44 @@ function M.current_tabpage()
 end
 
 ---@param tabpage? integer
----@return TerminalsTabState
-function M.get_tab(tabpage)
-  local project_key = M.get_tab_project(tabpage)
-  local project = state.projects[project_key]
-  if not project then
-    project = {
-      terminals = {},
-      active_id = nil,
-      drag = nil,
-      policy = {},
-      primary_terminal_winid = nil,
-      terminal_winids = {},
-      window_terminal_ids = {},
-      window_layout = nil,
-    }
-    state.projects[project_key] = project
+---@return TerminalsProjectState
+local function get_project(tabpage)
+  local key = M.get_tab_project(tabpage)
+  if not state.projects[key] then
+    state.projects[key] = { terminals = {} }
   end
-  return project
+  return state.projects[key]
+end
+
+---@param tabpage? integer
+---@return TerminalsTabState
+local function get_tab(tabpage)
+  tabpage = tabpage or M.current_tabpage()
+  if not state.tabs[tabpage] then
+    state.tabs[tabpage] = { policy = {}, terminal_winids = {}, window_terminal_ids = {} }
+  end
+  return state.tabs[tabpage]
 end
 
 ---@param tabpage? integer
 ---@return TerminalsTerminal[]
 function M.list(tabpage)
-  return M.get_tab(tabpage).terminals
+  return get_project(tabpage).terminals
+end
+
+---@return TerminalsTerminal[]
+function M.all_terminals()
+  local terminals = {}
+  for _, project in pairs(state.projects) do
+    vim.list_extend(terminals, project.terminals)
+  end
+  return terminals
 end
 
 ---@param tabpage? integer
 ---@return integer?
 function M.terminal_window(tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   if tab.primary_terminal_winid and vim.api.nvim_win_is_valid(tab.primary_terminal_winid) then
     return tab.primary_terminal_winid
   end
@@ -157,14 +174,12 @@ end
 ---@param tabpage? integer
 ---@return integer?
 function M.set_terminal_window(winid, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   if winid and vim.api.nvim_win_is_valid(winid) then
     tab.primary_terminal_winid = winid
     tab.terminal_winids = { winid }
     tab.window_terminal_ids = {}
-    if tab.active_id then
-      tab.window_terminal_ids[winid] = tab.active_id
-    end
+    tab.window_terminal_ids[winid] = get_project(tabpage).active_id
     return winid
   end
   tab.primary_terminal_winid = nil
@@ -176,7 +191,7 @@ end
 ---@param tabpage? integer
 ---@return integer[]
 function M.terminal_windows(tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   local valid = {}
   local seen = {}
 
@@ -211,7 +226,7 @@ end
 ---@param tabpage? integer
 ---@return integer?
 function M.add_terminal_window(winid, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   if not (winid and vim.api.nvim_win_is_valid(winid)) then
     return nil
   end
@@ -221,8 +236,8 @@ function M.add_terminal_window(winid, tabpage)
   if not tab.primary_terminal_winid or not vim.api.nvim_win_is_valid(tab.primary_terminal_winid) then
     tab.primary_terminal_winid = winid
   end
-  if tab.window_terminal_ids[winid] == nil and tab.active_id then
-    tab.window_terminal_ids[winid] = tab.active_id
+  if tab.window_terminal_ids[winid] == nil then
+    tab.window_terminal_ids[winid] = get_project(tabpage).active_id
   end
   return winid
 end
@@ -230,7 +245,7 @@ end
 ---@param winid integer
 ---@param tabpage? integer
 function M.remove_terminal_window(winid, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   local next_winids = {}
   for _, candidate in ipairs(M.terminal_windows(tabpage)) do
     if candidate ~= winid then
@@ -249,7 +264,7 @@ end
 ---@param tabpage? integer
 ---@return integer?
 function M.set_window_terminal(winid, terminal_id, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   if not (winid and vim.api.nvim_win_is_valid(winid)) then
     return nil
   end
@@ -265,9 +280,10 @@ end
 ---@param tabpage? integer
 ---@return integer?
 function M.window_terminal_id(winid, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
+  local active_id = get_project(tabpage).active_id
   if not (winid and vim.api.nvim_win_is_valid(winid)) then
-    return tab.active_id
+    return active_id
   end
 
   local terminal_id = tab.window_terminal_ids[winid]
@@ -275,8 +291,8 @@ function M.window_terminal_id(winid, tabpage)
     return terminal_id
   end
 
-  tab.window_terminal_ids[winid] = tab.active_id
-  return tab.active_id
+  tab.window_terminal_ids[winid] = active_id
+  return active_id
 end
 
 ---@param winid? integer
@@ -293,14 +309,14 @@ end
 ---@param tabpage? integer
 ---@return table
 function M.tab_policy(tabpage)
-  return M.get_tab(tabpage).policy or {}
+  return get_tab(tabpage).policy or {}
 end
 
 ---@param policy? table
 ---@param tabpage? integer
 ---@return table
 function M.set_tab_policy(policy, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   tab.policy = vim.tbl_deep_extend('force', {}, tab.policy or {}, policy or {})
   return tab.policy
 end
@@ -309,28 +325,28 @@ end
 ---@param tabpage? integer
 ---@return table
 function M.replace_tab_policy(policy, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   tab.policy = vim.tbl_deep_extend('force', {}, policy or {})
   return tab.policy
 end
 
 ---@param tabpage? integer
 function M.clear_tab_policy(tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   tab.policy = {}
 end
 
 ---@param tabpage? integer
 ---@return TerminalsWindowLayout?
 function M.window_layout(tabpage)
-  return M.get_tab(tabpage).window_layout
+  return get_tab(tabpage).window_layout
 end
 
 ---@param layout? TerminalsWindowLayout
 ---@param tabpage? integer
 ---@return TerminalsWindowLayout?
 function M.set_window_layout(layout, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   tab.window_layout = layout and vim.deepcopy(layout) or nil
   return tab.window_layout
 end
@@ -350,9 +366,9 @@ end
 ---@param terminal TerminalsTerminal
 ---@param tabpage? integer
 function M.add_terminal(terminal, tabpage)
-  local tab = M.get_tab(tabpage)
-  tab.terminals[#tab.terminals + 1] = terminal
-  tab.active_id = terminal.id
+  local project = get_project(tabpage)
+  project.terminals[#project.terminals + 1] = terminal
+  project.active_id = terminal.id
 end
 
 ---@param id integer
@@ -368,21 +384,29 @@ end
 
 ---@param bufnr integer
 ---@param tabpage? integer
----@return TerminalsTerminal?, integer?, integer?
+---@return TerminalsTerminal?, integer?, integer?, TerminalsProjectState?
 function M.find_terminal_by_bufnr(bufnr, tabpage)
-  if tabpage == nil then
-    for _, current_tabpage in ipairs(vim.api.nvim_list_tabpages()) do
-      local terminal, index = M.find_terminal_by_bufnr(bufnr, current_tabpage)
-      if terminal then
-        return terminal, index, current_tabpage
+  if tabpage then
+    for index, terminal in ipairs(M.list(tabpage)) do
+      if terminal.bufnr == bufnr then
+        return terminal, index
       end
     end
-    return nil
+    return
   end
 
-  for index, terminal in ipairs(M.list(tabpage)) do
-    if terminal.bufnr == bufnr then
-      return terminal, index
+  local tabs = vim.api.nvim_list_tabpages()
+  for _, candidate in ipairs(tabs) do
+    local terminal, index = M.find_terminal_by_bufnr(bufnr, candidate)
+    if terminal then
+      return terminal, index, candidate, get_project(candidate)
+    end
+  end
+  for _, project in pairs(state.projects) do
+    for index, terminal in ipairs(project.terminals) do
+      if terminal.bufnr == bufnr then
+        return terminal, index, nil, project
+      end
     end
   end
 end
@@ -391,10 +415,10 @@ end
 ---@param tabpage? integer
 ---@return TerminalsTerminal?
 function M.set_active(id, tabpage)
-  local tab = M.get_tab(tabpage)
+  local project = get_project(tabpage)
   local terminal = M.find_terminal(id, tabpage)
   if terminal then
-    tab.active_id = id
+    project.active_id = id
   end
   return terminal
 end
@@ -402,35 +426,44 @@ end
 ---@param tabpage? integer
 ---@return TerminalsTerminal?, integer?
 function M.active(tabpage)
-  local tab = M.get_tab(tabpage)
-  if not tab.active_id then
+  local project = get_project(tabpage)
+  if not project.active_id then
     return nil
   end
-  return M.find_terminal(tab.active_id, tabpage)
+  return M.find_terminal(project.active_id, tabpage)
 end
 
 ---@param id integer
 ---@param tabpage? integer
+---@param project? TerminalsProjectState
 ---@return TerminalsTerminal?
-function M.remove_terminal(id, tabpage)
-  local tab = M.get_tab(tabpage)
-  local _, index = M.find_terminal(id, tabpage)
+function M.remove_terminal(id, tabpage, project)
+  project = project or get_project(tabpage)
+  local index
+  for i, terminal in ipairs(project.terminals) do
+    if terminal.id == id then
+      index = i
+      break
+    end
+  end
   if not index then
     return nil
   end
 
-  local removed = table.remove(tab.terminals, index)
-  if tab.active_id == id then
-    local fallback = tab.terminals[index] or tab.terminals[index - 1]
-    tab.active_id = fallback and fallback.id or nil
+  local removed = table.remove(project.terminals, index)
+  if project.active_id == id then
+    local fallback = project.terminals[index] or project.terminals[index - 1]
+    project.active_id = fallback and fallback.id or nil
   end
-  for winid, terminal_id in pairs(tab.window_terminal_ids) do
-    if terminal_id == id then
-      tab.window_terminal_ids[winid] = tab.active_id
+  for _, tab in pairs(state.tabs) do
+    for winid, terminal_id in pairs(tab.window_terminal_ids) do
+      if terminal_id == id then
+        tab.window_terminal_ids[winid] = nil
+      end
     end
-  end
-  if tab.drag and tab.drag.source_id == id then
-    tab.drag = nil
+    if tab.drag and tab.drag.source_id == id then
+      tab.drag = nil
+    end
   end
   return removed
 end
@@ -440,23 +473,23 @@ end
 ---@param tabpage? integer
 ---@return boolean
 function M.move_terminal(source_id, target_index, tabpage)
-  local tab = M.get_tab(tabpage)
+  local project = get_project(tabpage)
   local terminal, source_index = M.find_terminal(source_id, tabpage)
   if not terminal or not source_index then
     return false
   end
 
-  target_index = math.max(1, math.min(target_index, #tab.terminals + 1))
-  table.remove(tab.terminals, source_index)
+  target_index = math.max(1, math.min(target_index, #project.terminals + 1))
+  table.remove(project.terminals, source_index)
   if source_index < target_index then
     target_index = target_index - 1
   end
-  target_index = math.max(1, math.min(target_index, #tab.terminals + 1))
+  target_index = math.max(1, math.min(target_index, #project.terminals + 1))
   if source_index == target_index then
-    table.insert(tab.terminals, source_index, terminal)
+    table.insert(project.terminals, source_index, terminal)
     return false
   end
-  table.insert(tab.terminals, target_index, terminal)
+  table.insert(project.terminals, target_index, terminal)
   return true
 end
 
@@ -475,19 +508,19 @@ end
 ---@param tabpage? integer
 ---@return boolean
 function M.move_right(id, tabpage)
-  local tab = M.get_tab(tabpage)
+  local project = get_project(tabpage)
   local _, index = M.find_terminal(id, tabpage)
   if not index then
     return false
   end
-  return M.move_terminal(id, math.min(#tab.terminals + 1, index + 2), tabpage)
+  return M.move_terminal(id, math.min(#project.terminals + 1, index + 2), tabpage)
 end
 
 ---@param source_id integer
 ---@param start_mouse? { row?: integer, col?: integer }
 ---@param tabpage? integer
 function M.start_drag(source_id, start_mouse, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   tab.drag = {
     source_id = source_id,
     active = false,
@@ -510,7 +543,7 @@ end
 ---@param target_index integer
 ---@param tabpage? integer
 function M.update_drag(target_index, tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   if not tab.drag or not tab.drag.active then
     return
   end
@@ -520,13 +553,13 @@ end
 ---@param tabpage? integer
 ---@return TerminalsDragState?
 function M.drag(tabpage)
-  return M.get_tab(tabpage).drag
+  return get_tab(tabpage).drag
 end
 
 ---@param tabpage? integer
 ---@return boolean
 function M.finish_drag(tabpage)
-  local tab = M.get_tab(tabpage)
+  local tab = get_tab(tabpage)
   local drag = tab.drag
   tab.drag = nil
   if not drag or not drag.active or not drag.target_index then
@@ -537,7 +570,7 @@ end
 
 ---@param tabpage? integer
 function M.clear_drag(tabpage)
-  M.get_tab(tabpage).drag = nil
+  get_tab(tabpage).drag = nil
 end
 
 return M

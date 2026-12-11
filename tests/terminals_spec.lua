@@ -161,7 +161,7 @@ describe('terminals.nvim', function()
     end
   end)
 
-  it('keeps terminal groups isolated per tabpage', function()
+  it('keeps terminal groups isolated across projects', function()
     local terminal = require('terminals.terminal')
     local state = require('terminals.state')
 
@@ -215,6 +215,108 @@ describe('terminals.nvim', function()
     assert.are.same('editor', vim.api.nvim_win_get_config(second_win).relative)
     assert.are.same('bottom', terminals.get_tab_policy(first_tab).terminal_position or 'bottom')
     assert.are.same('float', terminals.get_tab_policy(second_tab).terminal_position)
+  end)
+
+  it('shares shells and keeps windows and policies local to each tab in a project', function()
+    local terminals = require('terminals')
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+    local first_tab = vim.api.nvim_get_current_tabpage()
+    local first = terminal.create()
+    local first_win = state.terminal_window(first_tab)
+
+    vim.cmd.tabnew()
+    local second_tab = vim.api.nvim_get_current_tabpage()
+    vim.cmd.TerminalToggle()
+    local second_win = state.terminal_window(second_tab)
+
+    assert.are_not.same(first_win, second_win)
+    assert.are.same(first.bufnr, vim.api.nvim_win_get_buf(second_win))
+    assert.are.same(first.bufnr, vim.api.nvim_win_get_buf(first_win))
+    terminals.set_tab_policy({ terminal_position = 'float' }, second_tab)
+    assert.are.same({}, terminals.get_tab_policy(first_tab))
+    assert.are.same('editor', vim.api.nvim_win_get_config(state.terminal_window(second_tab)).relative)
+    assert.is_true(vim.api.nvim_win_is_valid(first_win))
+
+    assert.is_true(terminal.close(first.id))
+    local replacement = state.active(first_tab)
+    assert.are_not.same(first.id, replacement.id)
+    assert.are.same(replacement.bufnr, vim.api.nvim_win_get_buf(first_win))
+    assert.are.same(replacement.bufnr, vim.api.nvim_win_get_buf(state.terminal_window(second_tab)))
+  end)
+
+  it('hides a previous project shell on directory change and opens the correct shell on the first toggle', function()
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+    local a, b = vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.mkdir(a, 'p')
+    vim.fn.mkdir(b, 'p')
+    vim.cmd.tcd(a)
+    local tab = vim.api.nvim_get_current_tabpage()
+    local original = terminal.create()
+
+    vim.cmd.tabnew()
+    vim.cmd.tcd(b)
+    local other = terminal.create()
+    vim.api.nvim_set_current_tabpage(tab)
+    vim.cmd.tcd(b)
+
+    assert.is_nil(state.terminal_window())
+    assert.are.same({}, vim.fn.win_findbuf(original.bufnr))
+    vim.cmd.TerminalToggle()
+    assert.are.same(other.bufnr, vim.api.nvim_win_get_buf(state.terminal_window()))
+    assert.are.same(other.id, terminal.current_or_active().id)
+
+    vim.cmd.tcd(a)
+    assert.is_nil(state.terminal_window())
+    vim.cmd.TerminalToggle()
+    assert.are.same(original.bufnr, vim.api.nvim_win_get_buf(state.terminal_window()))
+    assert.are.same(-1, vim.fn.jobwait({ original.job_id }, 0)[1])
+  end)
+
+  it('keeps the original terminal view after a failed spawn', function()
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+    local original = terminal.create()
+    local winid = vim.api.nvim_get_current_win()
+
+    assert.has_error(function()
+      terminal.create({ cwd = vim.fn.tempname() })
+    end)
+
+    assert.are.same(winid, vim.api.nvim_get_current_win())
+    assert.are.same(original.bufnr, vim.api.nvim_win_get_buf(winid))
+    assert.are.same(original, state.active())
+    assert.are.same(-1, vim.fn.jobwait({ original.job_id }, 0)[1])
+  end)
+
+  it('preserves editor focus when creating a split or floating terminal without focusing it', function()
+    setup({ focus_terminal_on_open = false, start_in_insert = true })
+    local state = require('terminals.state')
+    local winid = vim.api.nvim_get_current_win()
+
+    vim.cmd.TerminalNew()
+    assert.are.same(winid, vim.api.nvim_get_current_win())
+    assert.is_not_nil(state.terminal_window())
+    vim.cmd.TerminalToggle()
+    vim.cmd.TerminalSetPosition('float')
+    vim.cmd.TerminalNew()
+
+    assert.are.same(winid, vim.api.nvim_get_current_win())
+    assert.are.same('editor', vim.api.nvim_win_get_config(state.terminal_window()).relative)
+  end)
+
+  it('rejects an unknown position without changing the terminal layout', function()
+    vim.cmd.TerminalSetPosition('top')
+    vim.cmd.TerminalNew()
+    local state = require('terminals.state')
+    local winid = state.terminal_window()
+
+    assert.has_error(function()
+      vim.cmd.TerminalSetPosition('typo')
+    end)
+    assert.are.same('top', state.tab_policy().terminal_position)
+    assert.are.same(winid, state.terminal_window())
   end)
 
   it('toggles the dedicated window without killing the terminal buffer', function()
@@ -337,6 +439,20 @@ describe('terminals.nvim', function()
     terminal.create({ title = 'ratio-w' })
     local winid_w = state.terminal_window()
     assert.are.same(math.floor(editor_width * 0.2), vim.api.nvim_win_get_width(winid_w))
+  end)
+
+  it('starts a job with the width of its managed split', function()
+    if vim.fn.executable('stty') ~= 1 then
+      return
+    end
+
+    setup({ terminal_position = 'left', terminal_width = 25 })
+    local terminal = require('terminals.terminal').create({ cmd = 'stty size' })
+    wait_for(function()
+      return not terminal.alive
+    end)
+
+    assert.are.same('25', terminal_lines(terminal.bufnr)[1]:match('^%d+%s+(%d+)$'))
   end)
 
   it('marks the dedicated terminal window as winfixbuf', function()
@@ -691,22 +807,117 @@ describe('terminals.nvim', function()
     assert.are.same(state.active().bufnr, vim.api.nvim_win_get_buf(current_winid))
   end)
 
-  it('keeps the managed window when an exited terminal receives Enter', function()
+  it('preserves exited terminal output when Enter is pressed after the shell exits', function()
+    local root = vim.fn.fnamemodify(vim.api.nvim_get_runtime_file('lua/terminals/init.lua', false)[1], ':h:h:h')
+    local channel = vim.fn.jobstart({ vim.v.progpath, '--embed', '--headless', '--clean', '-u', 'NONE' }, { rpc = true })
+    local function remote(code)
+      return vim.fn.rpcrequest(channel, 'nvim_exec_lua', code, { root })
+    end
+
+    local ok, err = pcall(function()
+      remote([[
+        vim.opt.rtp:prepend(...)
+        require('terminals').setup({ auto_close_on_exit = false })
+        _G.exited_terminal = require('terminals.terminal').create()
+      ]])
+      wait_for(function()
+        return remote('return vim.api.nvim_get_mode().mode == "t"')
+      end)
+      vim.fn.rpcrequest(channel, 'nvim_input', [[printf "done\n"; exit 7<CR>]])
+      wait_for(function()
+        return remote('return not _G.exited_terminal.alive and vim.api.nvim_get_mode().mode == "nt"')
+      end)
+      vim.fn.rpcrequest(channel, 'nvim_input', '<CR>')
+      -- A second input is queued behind Enter. Confirm it actually ran.
+      vim.fn.rpcrequest(channel, 'nvim_input', ':let g:entered_after_exit = 1<CR>')
+      wait_for(function()
+        return remote('return vim.g.entered_after_exit == 1')
+      end)
+      assert.is_true(remote([[
+        local previous = _G.exited_terminal
+        local winid = require('terminals.state').terminal_window()
+        return winid ~= nil and vim.api.nvim_win_get_buf(winid) == previous.bufnr
+          and table.concat(vim.api.nvim_buf_get_lines(previous.bufnr, 0, -1, false), '\n'):find('done', 1, true) ~= nil
+      ]]))
+    end)
+    vim.fn.jobstop(channel)
+    assert(ok, err)
+  end)
+
+  it('does not stop other terminal jobs when quitting a regular tab', function()
+    local terminal = require('terminals.terminal')
+    local original = terminal.create()
+    local first_tab = vim.api.nvim_get_current_tabpage()
+    vim.cmd.tabnew()
+    vim.cmd.quit()
+
+    assert.are.same(first_tab, vim.api.nvim_get_current_tabpage())
+    assert.are.same(-1, vim.fn.jobwait({ original.job_id }, 0)[1])
+    assert.is_true(original.alive)
+  end)
+
+  it('replaces a finished background terminal without changing the current editor window', function()
+    setup({ auto_close_on_exit = true, start_in_insert = true })
     local terminal = require('terminals.terminal')
     local state = require('terminals.state')
+    local first_tab = vim.api.nvim_get_current_tabpage()
+    local original = terminal.create()
+    local first_win = state.terminal_window(first_tab)
+    vim.cmd.stopinsert()
+    vim.cmd.tabnew()
+    local current_win = vim.api.nvim_get_current_win()
 
-    local previous = terminal.create({ cmd = 'printf "done\\n"', title = 'solo' })
+    assert.is_true(terminal.send('exit 7', { id = original.id, tabpage = first_tab }))
     wait_for(function()
-      return previous.alive == false
+      local replacement = state.active(first_tab)
+      return replacement ~= nil and replacement.id ~= original.id
+    end)
+    assert.are.same(current_win, vim.api.nvim_get_current_win())
+    assert.are.same(state.active(first_tab).bufnr, vim.api.nvim_win_get_buf(first_win))
+  end)
+
+  it('removes an exited shell even if none of its project tabs are open', function()
+    setup({ auto_close_on_exit = true })
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+    local a, b = vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.mkdir(a, 'p')
+    vim.fn.mkdir(b, 'p')
+    vim.cmd.tcd(a)
+    local tab = vim.api.nvim_get_current_tabpage()
+    local original = terminal.create()
+
+    vim.cmd.tabnew()
+    vim.cmd.tcd(b)
+    vim.cmd.tabclose(tostring(vim.api.nvim_tabpage_get_number(tab)))
+    assert.is_true(vim.fn.chansend(original.job_id, 'exit 7\n') > 0)
+    wait_for(function()
+      return not vim.api.nvim_buf_is_valid(original.bufnr)
     end)
 
-    local winid = state.terminal_window()
-    vim.api.nvim_exec_autocmds('BufUnload', { buf = previous.bufnr })
-    vim.wait(100)
+    vim.cmd.tcd(a)
+    assert.are.same({}, state.list())
+    vim.cmd.TerminalToggle()
+    assert.are_not.same(original.id, state.active().id)
+    assert.is_true(state.active().alive)
+  end)
 
-    assert.is_true(vim.api.nvim_win_is_valid(winid))
-    assert.are.same(winid, state.terminal_window())
-    assert.are.same(previous.id, state.active().id)
+  it('keeps failed replacement output and stops rapid automatic restarts', function()
+    setup({ auto_close_on_exit = true, shell = vim.fn.tempname() })
+    local terminal = require('terminals.terminal')
+    local state = require('terminals.state')
+    local original = terminal.create()
+    wait_for(function()
+      local active = state.active()
+      return active and active.id ~= original.id and not active.alive
+    end)
+
+    local replacement = state.active()
+    vim.wait(150, function()
+      return state.active().id ~= replacement.id
+    end)
+    assert.are.same(replacement.id, state.active().id)
+    assert.are.same(replacement.bufnr, vim.api.nvim_win_get_buf(state.terminal_window()))
   end)
 
   it('switches to a sibling terminal when deleting the shown exited terminal buffer', function()
@@ -806,7 +1017,7 @@ describe('terminals.nvim', function()
     local ids = create_titles('one', 'two', 'three')
     terminal.show(ids[2])
     local winid = state.terminal_window()
-    local text_row = vim.fn.screenpos(winid, 1, 1).row
+    local text_row = vim.api.nvim_win_get_position(winid)[1] + 2
 
     getmousepos_stub = stub(vim.fn, 'getmousepos')
     getmousepos_stub.returns({
@@ -838,7 +1049,7 @@ describe('terminals.nvim', function()
     local ids = create_titles('one', 'two')
     terminal.show(ids[1])
     local winid = state.terminal_window()
-    local text_row = vim.fn.screenpos(winid, 1, 1).row
+    local text_row = vim.api.nvim_win_get_position(winid)[1] + 2
 
     getmousepos_stub = stub(vim.fn, 'getmousepos')
     getmousepos_stub.returns({
@@ -1030,6 +1241,28 @@ describe('terminals.nvim', function()
 
     assert.are.same({ 'two', 'one', 'three' }, titles())
     assert.is_nil(drag.ghost_window())
+  end)
+
+  it('uses the visible width of percent signs to resolve winbar drag targets', function()
+    local state = require('terminals.state')
+    local winbar = require('terminals.ui.winbar')
+    create_titles('build%%%%%%%%%%%%', 'second', 'third')
+    local winid = state.terminal_window()
+
+    winbar.render()
+    assert.are.same(19, winbar.layout_for_win(winid)[1].end_col)
+    assert.are.same(4, winbar.target_index_for_position(winid, 33))
+  end)
+
+  it('uses visible winbar columns after clipping a long title', function()
+    setup({ terminal_position = 'left', terminal_width = 27 })
+    local state = require('terminals.state')
+    local winbar = require('terminals.ui.winbar')
+    create_titles('build%%%%%%%%%%%%', 'second', 'third')
+    local winid = state.terminal_window()
+
+    winbar.render()
+    assert.are.same(4, winbar.target_index_for_position(winid, 23))
   end)
 
   it('opens a picker with vim.ui.select and switches to the selected terminal', function()
@@ -1228,6 +1461,7 @@ describe('terminals.nvim', function()
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'echo hello', 'echo ignored' })
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
     chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
 
     local ok = terminal.send_current_line_as_bracketed_paste({ submit_delay_ms = 1 })
 
@@ -1258,11 +1492,87 @@ describe('terminals.nvim', function()
     visualmode_stub = stub(vim.fn, 'visualmode')
     visualmode_stub.returns('v')
     chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
 
     local ok = terminal.send_visual_selection()
 
     assert.is_true(ok)
     assert.stub(chansend_stub).was.called_with(123, 'irst \n')
+  end)
+
+  it('sends complete UTF-8 characters and honors exclusive visual endpoints', function()
+    local terminal = require('terminals.terminal')
+    local target = terminal.create()
+    vim.cmd.wincmd('p')
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'café!' })
+    vim.fn.setpos("'<", { 0, 1, 1, 0 })
+    vim.fn.setpos("'>", { 0, 1, 4, 0 })
+    visualmode_stub = stub(vim.fn, 'visualmode')
+    visualmode_stub.returns('v')
+    chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
+
+    assert.is_true(terminal.send_visual_selection())
+    assert.stub(chansend_stub).was.called_with(target.job_id, 'café\n')
+
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'selected' })
+    vim.fn.setpos("'<", { 0, 1, 1, 0 })
+    vim.fn.setpos("'>", { 0, 1, 4, 0 })
+    local previous = vim.o.selection
+    vim.o.selection = 'exclusive'
+    local ok = terminal.send_visual_selection()
+    vim.o.selection = previous
+    assert.is_true(ok)
+    assert.stub(chansend_stub).was.called_with(target.job_id, 'sel\n')
+  end)
+
+  it('sends full Ex ranges and sends visual selections when explicitly requested', function()
+    local target = require('terminals.terminal').create()
+    vim.cmd.wincmd('p')
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'selected text' })
+    vim.fn.setpos("'<", { 0, 1, 1, 0 })
+    vim.fn.setpos("'>", { 0, 1, 3, 0 })
+    visualmode_stub = stub(vim.fn, 'visualmode')
+    visualmode_stub.returns('v')
+    chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
+
+    vim.cmd('1TerminalSendSelection')
+    vim.cmd('TerminalSendSelection!')
+
+    assert.stub(chansend_stub).was.called_with(target.job_id, 'selected text\n')
+    assert.stub(chansend_stub).was.called_with(target.job_id, 'sel\n')
+
+    vim.api.nvim_feedkeys(vim.keycode(":'<,'>TerminalSendSelection<CR>"), 'xt', false)
+    assert.are.same('sel\n', chansend_stub.calls[3].vals[2])
+
+    vim.api.nvim_feedkeys(vim.keycode(":silent '<,'>TerminalSendSelection<CR>"), 'xt', false)
+    assert.are.same('sel\n', chansend_stub.calls[4].vals[2])
+
+    assert.has_error(function()
+      vim.cmd("'<,'>TerminalSendSelection")
+    end)
+    assert.are.same(4, #chansend_stub.calls)
+    vim.cmd('1,1TerminalSendSelection lines')
+    assert.are.same('selected text\n', chansend_stub.calls[5].vals[2])
+
+    vim.cmd.normal({ args = { '0v7l' }, bang = true })
+    vim.cmd('TerminalSendSelection!')
+    vim.cmd.normal({ args = { vim.keycode('<Esc>') }, bang = true })
+    assert.stub(chansend_stub).was.called_with(target.job_id, 'selected\n')
+  end)
+
+  it('returns false when a retained terminal job has exited', function()
+    local terminal = require('terminals.terminal')
+    local target = terminal.create({ cmd = 'exit 7' })
+    wait_for(function()
+      return not target.alive
+    end)
+    vim.cmd.wincmd('p')
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'command' })
+
+    assert.is_false(terminal.send('command'))
+    assert.is_false(terminal.send_current_line_as_bracketed_paste())
   end)
 
   it('clips each line for visual block selections', function()
@@ -1284,6 +1594,7 @@ describe('terminals.nvim', function()
     visualmode_stub = stub(vim.fn, 'visualmode')
     visualmode_stub.returns('\22')
     chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
 
     local ok = terminal.send_visual_selection()
 
@@ -1310,6 +1621,7 @@ describe('terminals.nvim', function()
     visualmode_stub = stub(vim.fn, 'visualmode')
     visualmode_stub.returns('v')
     chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
 
     local ok = terminal.send_visual_selection_as_bracketed_paste({ submit_delay_ms = 1 })
 
@@ -1330,6 +1642,7 @@ describe('terminals.nvim', function()
     visualmode_stub = stub(vim.fn, 'visualmode')
     visualmode_stub.returns('v')
     chansend_stub = stub(vim.fn, 'chansend')
+    chansend_stub.returns(1)
 
     local ok = terminal.send_visual_selection_as_bracketed_paste()
 
