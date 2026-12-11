@@ -46,7 +46,7 @@ local project_root_cache = {}
 ---@param path string
 ---@return string
 local function normalize_path(path)
-  local uv = vim.uv or vim.loop
+  local uv = vim.uv
   local resolved = uv.fs_realpath(path)
   path = resolved or vim.fn.fnamemodify(path, ':p')
   return path:gsub('/+$', '')

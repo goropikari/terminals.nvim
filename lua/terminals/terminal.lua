@@ -88,8 +88,8 @@ end
 
 ---@param bufnr integer
 local function attach_mouse_mappings(bufnr)
-  local opts = { buffer = bufnr, silent = true }
-  local wheel_opts = { buffer = bufnr, expr = true, remap = true, silent = true }
+  local opts = { buf = bufnr, silent = true }
+  local wheel_opts = { buf = bufnr, expr = true, remap = true, silent = true }
 
   vim.keymap.set({ 'n', 't' }, '<LeftDrag>', function()
     require('terminals.ui.drag').update()
@@ -109,7 +109,7 @@ local function attach_mouse_mappings(bufnr)
 
   vim.keymap.set('n', 'gf', function()
     require('terminals.terminal').open_file_under_cursor()
-  end, { buffer = bufnr, desc = 'Open file under cursor' })
+  end, { buf = bufnr, desc = 'Open file under cursor' })
 end
 
 ---@param winid integer
@@ -149,7 +149,7 @@ end
 function M.create(opts)
   opts = opts or {}
   local tabpage = opts.tabpage or state.current_tabpage()
-  local cwd = opts.cwd or vim.loop.cwd()
+  local cwd = opts.cwd or vim.uv.cwd()
   local cmd = opts.cmd
   local winid = opts.winid
   if not (winid and vim.api.nvim_win_is_valid(winid)) then
@@ -169,7 +169,8 @@ function M.create(opts)
   attach_mouse_mappings(bufnr)
 
   local terminal_id = state.next_id()
-  local job_id = vim.fn.termopen(shell_for_command(cmd, tabpage), {
+  local job_id = vim.fn.jobstart(shell_for_command(cmd, tabpage), {
+    term = true,
     cwd = cwd,
   })
 

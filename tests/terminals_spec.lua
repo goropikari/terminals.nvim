@@ -701,7 +701,7 @@ describe('terminals.nvim', function()
     end)
 
     local winid = state.terminal_window()
-    vim.api.nvim_exec_autocmds('BufUnload', { buffer = previous.bufnr })
+    vim.api.nvim_exec_autocmds('BufUnload', { buf = previous.bufnr })
     vim.wait(100)
 
     assert.is_true(vim.api.nvim_win_is_valid(winid))
@@ -1055,7 +1055,7 @@ describe('terminals.nvim', function()
     assert.is_not_nil(captured)
     assert.are.same('Select terminal', captured.prompt)
     assert.are.same(3, #captured.items)
-    assert.are.same('* one [' .. vim.fn.fnamemodify(vim.loop.cwd(), ':t') .. ']', captured.labels[1])
+    assert.are.same('* one [' .. vim.fn.fnamemodify(vim.uv.cwd(), ':t') .. ']', captured.labels[1])
     assert.are.same('two', state.active().title)
   end)
 
@@ -1193,7 +1193,7 @@ describe('terminals.nvim', function()
     assert.is_true(ok)
     assert.are.same('Pick terminal', captured.prompt)
     assert.are.same(2, #captured.items)
-    assert.are.same('* one [' .. vim.fn.fnamemodify(vim.loop.cwd(), ':t') .. ']', captured.labels[1])
+    assert.are.same('* one [' .. vim.fn.fnamemodify(vim.uv.cwd(), ':t') .. ']', captured.labels[1])
     assert.are.same('two', state.active().title)
   end)
 
@@ -1222,7 +1222,7 @@ describe('terminals.nvim', function()
       bufnr = vim.api.nvim_create_buf(false, true),
       job_id = 123,
       title = 'target',
-      cwd = vim.loop.cwd(),
+      cwd = vim.uv.cwd(),
       alive = true,
     })
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'echo hello', 'echo ignored' })
@@ -1248,7 +1248,7 @@ describe('terminals.nvim', function()
       bufnr = vim.api.nvim_create_buf(false, true),
       job_id = 123,
       title = 'target',
-      cwd = vim.loop.cwd(),
+      cwd = vim.uv.cwd(),
       alive = true,
     })
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'first line', 'second line' })
@@ -1274,7 +1274,7 @@ describe('terminals.nvim', function()
       bufnr = vim.api.nvim_create_buf(false, true),
       job_id = 123,
       title = 'target',
-      cwd = vim.loop.cwd(),
+      cwd = vim.uv.cwd(),
       alive = true,
     })
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'first line', 'second line' })
@@ -1300,7 +1300,7 @@ describe('terminals.nvim', function()
       bufnr = vim.api.nvim_create_buf(false, true),
       job_id = 123,
       title = 'target',
-      cwd = vim.loop.cwd(),
+      cwd = vim.uv.cwd(),
       alive = true,
     })
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'first line', 'second line' })

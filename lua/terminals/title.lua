@@ -5,7 +5,7 @@ local M = {}
 local pending_bufs = {}
 local pending_sync = false
 local title_sync_timer = nil
-local uv = vim.uv or vim.loop
+local uv = vim.uv
 
 ---@param tabpage? integer
 ---@return TerminalsConfig

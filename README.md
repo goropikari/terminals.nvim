@@ -29,7 +29,7 @@ For the module boundaries, state model, lifecycle, and extension guidelines, see
 
 ## Requirements
 
-- Neovim 0.11+
+- Neovim 0.13+
 - `set mouse=a` if you want mouse support
 
 ## Installation
